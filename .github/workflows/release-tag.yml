@@ -18,6 +18,7 @@ jobs:
     outputs:
       version: ${{ steps.prepare.outputs.version }}
       is_prerelease: ${{ steps.prepare.outputs.is_prerelease }}
+      release_notes: ${{ steps.changelog.outputs.notes }}
     steps:
       - id: prepare
         shell: bash
@@ -44,6 +45,56 @@ jobs:
             echo "version=${VERSION}"
             echo "is_prerelease=${IS_PRERELEASE}"
           } >> "${GITHUB_OUTPUT}"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.prepare.outputs.is_prerelease == 'false'
+        with:
+          persist-credentials: false
+
+      - name: Check stable release changelog
+        id: changelog
+        if: steps.prepare.outputs.is_prerelease == 'false'
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! notes=$(awk -v heading="[$VERSION]" '
+            !comment && /^##[[:space:]]/ {
+              if (found || $2 != heading) exit
+              found = 1
+              next
+            }
+            {
+              line = $0
+              if (comment) {
+                end = index(line, "-->")
+                if (!end) next
+                line = substr(line, end + 3)
+                comment = 0
+              }
+              while (start = index(line, "<!--")) {
+                tail = substr(line, start + 4)
+                end = index(tail, "-->")
+                line = substr(line, 1, start - 1)
+                if (!end) {
+                  comment = 1
+                  break
+                }
+                line = line substr(tail, end + 3)
+              }
+            }
+            found {
+              print line
+              if (line ~ /^[[:space:]]*-[[:space:]]+[^[:space:]]/) has_entry = 1
+            }
+            END { if (!has_entry) exit 1 }
+          ' CHANGELOG.md); then
+            echo "::error file=CHANGELOG.md::Add release notes with at least one bullet under the top heading: ## [$VERSION]."
+            exit 1
+          fi
+          delimiter=$(cat /proc/sys/kernel/random/uuid)
+          printf 'notes<<%s\n%s\n%s\n' "$delimiter" "$notes" "$delimiter" >> "$GITHUB_OUTPUT"
 
   publish-image:
     needs: prepare
@@ -203,3 +254,52 @@ jobs:
           tags: ${{ env.IMAGE_TAGS }}
           build-args: ${{ env.BUILD_ARGS }}
           labels: ${{ env.IMAGE_LABELS }}
+
+  update-helm-chart:
+    needs: [prepare, publish-image]
+    if: needs.prepare.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate Helm charts app token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.KUBEXAUTOMATION_APP_ID }}
+          private-key: ${{ secrets.KUBEXAUTOMATION_APP_PRIVATE_KEY }}
+          owner: densify-dev
+          repositories: helm-charts
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open or update Helm chart PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_NOTES: ${{ needs.prepare.outputs.release_notes }}
+        run: bash .github/scripts/update-helm-chart.sh
+
+  github-release:
+    needs: [prepare, publish-image, update-helm-chart]
+    if: needs.prepare.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RELEASE_NOTES: ${{ needs.prepare.outputs.release_notes }}
+        shell: bash
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving it unchanged."
+          else
+            gh release create "$TAG" --verify-tag --notes "$RELEASE_NOTES" --generate-notes
+          fi

@@ -2,7 +2,7 @@
 
 This changelog starts with the first release of the Kubex fork.
 
-## [1.22.1] - 2026-11-30
+## [1.22.2] - 2026-11-30
 
 ### Added
 

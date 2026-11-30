@@ -13,6 +13,7 @@ import (
 	"github.com/jmcgrath207/k8s-ephemeral-storage-metrics/pkg/pod"
 	"github.com/panjf2000/ants/v2"
 	"github.com/prometheus/client_golang/prometheus"
+	versioncollector "github.com/prometheus/client_golang/prometheus/collectors/version"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/zerolog/log"
 )
@@ -178,6 +179,7 @@ func main() {
 	readinessTimeout := time.Duration(readinessTimeoutSeconds) * time.Second
 
 	dev.SetLogger()
+	prometheus.MustRegister(versioncollector.NewCollector("k8s_ephemeral_storage_metrics"))
 	dev.SetK8sClient()
 	Node, Pod = startCollectors(sampleInterval, defaultCollectorDeps)
 

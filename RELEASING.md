@@ -12,7 +12,9 @@ export T=v1.21.3
 
 ### 2. Create and push tag
 
-Pushing tag triggers `.github/workflows/release-tag.yml`.
+Pushing a tag triggers `.github/workflows/release-tag.yml`. Trivy and Docker Scout
+scan both `linux/amd64` and `linux/arm64` before publishing. Fixable high or
+critical vulnerabilities block the release. Scan reports are attached to the workflow run.
 
 ```bash
 git tag "$T"

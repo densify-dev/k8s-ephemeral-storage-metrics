@@ -21,7 +21,9 @@ Exporter provides:
 - Container `emptyDir` volume usage and limit percentage
 - Container ephemeral-storage limit percentage
 
-Every metric includes `node_name`. Pod and container metrics also include
+`k8s_ephemeral_storage_metrics_build_info` reports the exporter version, source revision, and Go build details.
+
+Storage metrics include `node_name`. Pod and container metrics also include
 `pod_name` and `pod_namespace`; container metrics include `container`.
 Volume metrics add `volume_name` and `mount_path`.
 

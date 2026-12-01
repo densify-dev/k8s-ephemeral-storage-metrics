@@ -38,9 +38,14 @@ func (cr Collector) getPodData(p v1.Pod) {
 		for _, x := range p.Spec.Containers {
 			collectContainers = append(collectContainers, cr.getContainerData(x, p))
 		}
+		for _, x := range p.Spec.InitContainers {
+			if x.RestartPolicy != nil && *x.RestartPolicy == v1.ContainerRestartPolicyAlways {
+				collectContainers = append(collectContainers, cr.getContainerData(x, p))
+			}
+		}
 
 		cr.lookupMutex.Lock()
-		(*cr.lookup)[p.Name] = pod{containers: collectContainers}
+		(*cr.lookup)[podKey(p.Namespace, p.Name)] = pod{containers: collectContainers}
 		cr.lookupMutex.Unlock()
 	}
 }
@@ -126,7 +131,7 @@ func (cr Collector) podWatch() {
 				}
 			}
 			cr.lookupMutex.Lock()
-			delete(*cr.lookup, p.Name)
+			delete(*cr.lookup, podKey(p.Namespace, p.Name))
 			cr.lookupMutex.Unlock()
 			evictPodByName(*p)
 		},

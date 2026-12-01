@@ -357,6 +357,59 @@ func destroyManyPods() {
 
 }
 
+const dupPodsYAML = `
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dup-a
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dup-b
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dup-name
+  namespace: dup-a
+spec:
+  nodeName: minikube
+  containers:
+    - name: pause
+      image: busybox:stable
+      command: ["sleep", "infinity"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dup-name
+  namespace: dup-b
+spec:
+  nodeName: minikube
+  containers:
+    - name: pause
+      image: busybox:stable
+      command: ["sleep", "infinity"]
+`
+
+func deployDupPods() {
+	cmd := exec.Command("kubectl", "apply", "-f", "-")
+	cmd.Stdin = strings.NewReader(dupPodsYAML)
+	out, err := cmd.CombinedOutput()
+	gomega.Expect(err).ShouldNot(gomega.HaveOccurred(), string(out))
+	for _, ns := range []string{"dup-a", "dup-b"} {
+		wait := exec.Command("kubectl", "wait", "--for=condition=Ready", "pod/dup-name", "-n", ns, "--timeout=120s")
+		out, err = wait.CombinedOutput()
+		gomega.Expect(err).ShouldNot(gomega.HaveOccurred(), string(out))
+	}
+}
+
+func destroyDupPods() {
+	cmd := exec.Command("kubectl", "delete", "namespace", "dup-a", "dup-b", "--ignore-not-found=true")
+	_, _ = cmd.Output()
+}
+
 func nodeDisconnect() {
 	cmd := exec.Command("make", "minikube_node2_stop")
 	cmd.Dir = "../.."
@@ -480,7 +533,12 @@ var _ = ginkgo.Describe("Test Metrics\n", func() {
 			WatchEphemeralSize("shrink-test", 100000, time.Second*180, getContainerRootfsUsedBytes)
 		})
 	})
-	ginkgo.Context("\nMake sure percentage is not over 100", func() {
+	// The grow-test and shrink-test pods stay below their container/volume
+	// ephemeral-storage limits, so their limit-percentage metrics must remain
+	// under 100. A volume or container *past* its limit reports >100 (it is
+	// not capped); that over-limit case is covered by the containerVolume_limits
+	// unit test, which asserts 150 for 150 MiB used of a 100 MiB limit.
+	ginkgo.Context("\nMake sure percentages stay under 100 for under-limit pods", func() {
 		ginkgo.Specify("\nTest ephemeral_storage_node_percentage", func() {
 			WatchNodePercentage()
 		})
@@ -539,6 +597,39 @@ var _ = ginkgo.Describe("Test Metrics\n", func() {
 
 			// Verify metrics for many-pods namespace are removed
 			checkPrometheus(manyPodsCheckSlice, true)
+		})
+	})
+	ginkgo.Context("Test Cross-Namespace Eviction\n", func() {
+		ginkgo.AfterEach(destroyDupPods)
+		ginkgo.Specify("\nDeleting a pod must not evict a same-named pod in another namespace", func() {
+			deployDupPods()
+
+			checkPrometheus([]string{
+				`pod_name="dup-name",pod_namespace="dup-a"`,
+				`pod_name="dup-name",pod_namespace="dup-b"`,
+			}, false)
+
+			cmd := exec.Command("kubectl", "delete", "pod", "dup-name", "-n", "dup-a", "--wait=true")
+			out, err := cmd.CombinedOutput()
+			gomega.Expect(err).ShouldNot(gomega.HaveOccurred(), string(out))
+
+			checkPrometheus([]string{
+				`pod_name="dup-name",pod_namespace="dup-a"`,
+			}, true)
+			checkPrometheus([]string{
+				`pod_name="dup-name",pod_namespace="dup-b"`,
+			}, false)
+		})
+	})
+	ginkgo.Context("Test Native Sidecar\n", func() {
+		ginkgo.Specify("\nSidecar containers get limit and volume percentage series", func() {
+			checkPrometheus([]string{
+				`ephemeral_storage_container_limit_percentage{container="sidecar-test",node_name="minikube",pod_name="shrink-test-`,
+				`ephemeral_storage_container_volume_limit_percentage{container="sidecar-test",mount_path="/sidecache",node_name="minikube",pod_name="shrink-test-`,
+			}, false)
+			checkPrometheus([]string{
+				`container="init-plain"`,
+			}, true)
 		})
 	})
 	ginkgo.Context("Test Scale Down\n", func() {
